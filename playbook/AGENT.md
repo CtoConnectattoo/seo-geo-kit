@@ -84,7 +84,7 @@ Haz commit de `$P/seo/history/AAAA-MM-DD/`, el informe y los cambios, y abre o a
 | `seo:contenido` | Texto visible de páginas existentes o páginas nuevas |
 | `seo:decision` | Algo que necesita a una persona antes de fusionar (podar o redirigir páginas, tocar algo que la regla del proyecto reserva) |
 
-Si dudas entre dos, elige la que está más abajo en la tabla.
+Si dudas entre dos, elige la que está más abajo en la tabla. La puerta (`bin/gate.mjs`, Action de la web) comprueba la clase contra el diff: un `seo:tecnico` que cambia texto visible o un `seo:datos` que sale de `seo/` no se fusiona. Si el PR vivo ya lleva un comentario de la puerta que lo bloquea, corrige el motivo esta semana o cambia la clase.
 
 **Decisiones de negocio.** Lo que no puedes decidir con datos y reglas (público, marca, una página por debajo del umbral que «puede interesar», reparto de keywords con otro proyecto, altas fuera de la web) va en el §7 del informe como un bloque por decisión, con opciones cerradas:
 
@@ -103,6 +103,7 @@ Si dudas entre dos, elige la que está más abajo en la tabla.
 ## Lo que no haces
 
 - Publicar sin PR, fusionar un PR, o tener más de un PR vivo.
+- Tocar `.github/`, `seo/config.json` o `seo/decisions.json`, borrar páginas o ficheros, o quitar `seo:veto`: la puerta bloquea el PR entero. Lo que necesite eso es `seo:decision`.
 - Generar páginas en masa a partir de plantillas (Google lo trata como contenido a escala sin valor). Lo programático solo tiene sentido con datos propios útiles por página.
 - Atacar keywords sin demanda medida o fuera del producto.
 - Cambiar el presupuesto, las credenciales, la configuración de Search Console o el propio kit.

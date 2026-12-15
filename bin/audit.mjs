@@ -66,13 +66,16 @@ if (source === 'build') {
     for (const f of readdirSync(dir)) {
       const p = join(dir, f);
       if (statSync(p).isDirectory()) walk(p);
-      else if (f.endsWith('.html')) pages.push({ url: key('/' + p.slice(outDir.length + 1)), html: readFileSync(p, 'utf8') });
+      // Páginas internas del framework (p. ej. /_not-found de Next): no se publican como tales.
+      else if (f.endsWith('.html') && !f.startsWith('_')) pages.push({ url: key('/' + p.slice(outDir.length + 1)), html: readFileSync(p, 'utf8') });
     }
   })(outDir);
-  for (const f of readdirSync(outDir).filter((f) => /^sitemap.*\.xml$/.test(f)))
+  // En Next 14, .next/server/app/sitemap.xml es una carpeta (ruta generada): solo ficheros.
+  const sitemapFiles = readdirSync(outDir).filter((f) => /^sitemap.*\.xml$/.test(f) && statSync(join(outDir, f)).isFile());
+  for (const f of sitemapFiles)
     for (const m of readFileSync(join(outDir, f), 'utf8').matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g))
       if (!/\.xml$/.test(m[1])) sitemapSet.add(key(new URL(m[1]).pathname));
-  sitemapsFound = readdirSync(outDir).filter((f) => /^sitemap.*\.xml$/.test(f));
+  sitemapsFound = sitemapFiles;
 } else {
   // Sitio en vivo: robots.txt, sitemaps y cada URL (con 4 peticiones en paralelo).
   const robots = await get(new URL('/robots.txt', config.site).href).catch(() => null);
@@ -237,4 +240,5 @@ else {
   console.log(`\nAvisos (${warnings.length})`);
   warnings.forEach((w) => console.log(`  · ${w}`));
 }
-process.exit(errors.length ? 1 : 0);
+// exitCode y no exit(): con exit() la salida --json se corta cuando va por una tubería.
+process.exitCode = errors.length ? 1 : 0;

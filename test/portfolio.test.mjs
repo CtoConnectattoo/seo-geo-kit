@@ -57,3 +57,14 @@ test('decisiones: se leen del informe, se ignoran las resueltas y se avisa de la
   assert.equal(a[1].decision.id, 'demo-pymes');
   assert.match(digest(a, { date: '2026-12-15' }), /Decisión · demo: ¿Página para pymes\?/);
 });
+
+test('puerta: veredicto en sombra, veto en activa y reversiones', async () => {
+  const { evaluate, gateSummary } = await import('../lib/portfolio.mjs');
+  const body = '<!-- seo-gate {} -->\n### Puerta SEO · modo sombra (no fusiona nada)\n\n✅ **Fusionaría ahora** · clase seo:datos\n- pasa la puerta';
+  assert.deepEqual(gateSummary(body), { mode: 'sombra', verdict: 'Fusionaría ahora', reasons: ['pasa la puerta'] });
+  const base = { runDate: '2026-12-21', today: '2026-12-22', run: { found: true, summary: { status: 'ok', sources: {} } }, monthSpendUsd: 0 };
+  const a = evaluate({ project: 'x' }, { ...base, openSeoPrs: [{ number: 5, title: 't', createdAt: '2026-12-21', gate: gateSummary(body) }], reverts: [{ number: 9, title: 'Revertir: x' }] });
+  assert.deepEqual(a.map((x) => x.kind), ['puerta', 'revertido']);
+  const activa = { mode: 'activa', verdict: 'Fusionará cuando se cumpla', reasons: ['ventana de veto: faltan 20 h (pon seo:veto para pararlo)'] };
+  assert.equal(evaluate({ project: 'x' }, { ...base, openSeoPrs: [{ number: 5, title: 't', createdAt: '2026-12-21', gate: activa }] })[0].kind, 'veto');
+});
