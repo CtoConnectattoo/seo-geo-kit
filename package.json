@@ -10,6 +10,7 @@
     "collect": "node bin/collect.mjs",
     "audit": "node bin/audit.mjs",
     "validate": "node bin/validate.mjs",
-    "check": "node --check bin/collect.mjs && node --check bin/audit.mjs && node --check bin/validate.mjs"
+    "check": "node --check bin/collect.mjs && node --check bin/audit.mjs && node --check bin/validate.mjs && node --check lib/apify.mjs",
+    "test": "node --test test/"
   }
 }
