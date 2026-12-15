@@ -106,7 +106,24 @@ test('aborta la ejecución si se pasa del tiempo de espera', async () => {
   ]);
   await assert.rejects(
     runActor('a/b', {}, 1, 'tok', { ...fast, fetchImpl: api.fetchImpl, waitMs: 1000, now: () => (t += 400) }),
-    /sin terminar tras 1 s \(ejecución r2 abortada\)/,
+    /sin terminar a tiempo \(ejecución r2 abortada/,
   );
   assert.equal(api.calls.at(-1).path, '/v2/actor-runs/r2/abort');
+});
+
+test('respeta la hora límite del proceso y avisa de cada estado con su gasto', async () => {
+  let t = 0;
+  const seen = [];
+  const api = fakeApi([
+    [/^POST \/v2\/acts\//, () => json({ data: { id: 'r3', status: 'RUNNING', defaultDatasetId: 'd', usageTotalUsd: 0.01 } })],
+    [/^GET \/v2\/actor-runs\/r3$/, () => json({ data: { id: 'r3', status: 'RUNNING', usageTotalUsd: 0.05 } })],
+    [/^POST \/v2\/actor-runs\/r3\/abort$/, () => json({ data: { id: 'r3', status: 'ABORTED', usageTotalUsd: 0.06 } })],
+  ]);
+  await assert.rejects(
+    runActor('a/b', {}, 1, 'tok', { ...fast, fetchImpl: api.fetchImpl, deadline: 2000, now: () => (t += 500), onRun: (r) => seen.push([r.status, r.usageTotalUsd]) }),
+    /abortada/,
+  );
+  assert.deepEqual(seen[0], ['RUNNING', 0.01]);
+  assert.deepEqual(seen.at(-1), ['ABORTED', 0.06]);
+  assert.ok(api.calls.filter((c) => c.path === '/v2/actor-runs/r3').length < 5, 'no espera más allá de la hora límite');
 });

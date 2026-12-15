@@ -23,6 +23,11 @@ test('ok, parcial y sin-datos', () => {
   assert.equal(vacio.status, 'sin-datos');
   assert.equal(vacio.problems.length, 2);
   assert.equal(runStatus({}, { dryRun: true }).status, 'dry-run');
+  const aMedias = runStatus({ gsc: '6 filas', apify: 'parcial: 18 SERPs; GEO chatGpt: error' });
+  assert.equal(aMedias.status, 'parcial');
+  assert.deepEqual(aMedias.problems.map((p) => [p.source, p.kind]), [['apify', 'parcial']]);
+  assert.equal(runStatus({ gsc: 'interrumpido: en curso', apify: 'parcial: 18 SERPs' }).status, 'parcial');
+  assert.equal(runStatus({ gsc: 'interrumpido: en curso', apify: 'interrumpido: en curso' }).status, 'sin-datos');
 });
 
 test('GSC_SERVICE_ACCOUNT tolera prefijo, comillas y base64, y no filtra el valor', () => {
