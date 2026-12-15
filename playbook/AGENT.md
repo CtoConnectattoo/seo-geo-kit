@@ -12,11 +12,14 @@ En la rutina tienes dos repos clonados: el **kit** (`seo-geo-kit`, este playbook
 3. Lee `$P/seo/keywords.json`, `$P/seo/geo-queries.json` y los informes de las últimas 4 semanas en `$P/seo/reports/`.
 4. Lee `$P/seo/decisions.json` si existe: son decisiones de negocio ya tomadas por una persona. **Mandan** sobre tu criterio y no se vuelven a preguntar.
 5. **PR vivo.** Busca tus PR abiertos: `gh pr list --state open --json number,headRefName,title --jq '.[] | select(.headRefName | startswith("<config.pr.branchPrefix>"))'`.
-   - Si no hay ninguno: rama nueva `<config.pr.branchPrefix>AAAA-MM-DD` desde `config.pr.base`.
+   - Si no hay ninguno: `git fetch origin` y rama nueva `<config.pr.branchPrefix>AAAA-MM-DD` desde **`origin/<config.pr.base>`**, nunca desde la copia local (puede ir atrasada y el PR nacería con conflictos). Si esa rama ya existe (otro PR de hoy ya fusionado), añade `-b`, `-c`…
    - Si hay uno: trabaja **sobre su rama** (trae `config.pr.base` con un merge, sin reescribir la historia), añade la semana y actualiza título y cuerpo. Sus datos (`seo/history/`) e informes cuentan como semanas anteriores.
+   - Tras abrir o actualizar el PR, comprueba que no tiene conflictos: `gh api repos/<config.repo>/pulls/<n> --jq .mergeable` (si da `null`, repite a los pocos segundos). Si es `false`, trae `origin/<config.pr.base>` con un merge, resuelve y vuelve a subir: con conflictos la puerta no se ejecuta.
    - Si hay varios: consolida en el más reciente lo que siga valiendo y cierra los demás con un comentario que enlace al vivo. Solo cierras PR de ramas `<config.pr.branchPrefix>…` abiertos por la rutina; nunca uno de otra persona.
 
 ## 1. Medir
+
+**Mide siempre, en cada ejecución.** Lanza el colector aunque los informes anteriores (incluso los de hoy) digan que una fuente falla: la persona puede haberlo arreglado después (permisos de Search Console, límite de Apify, credenciales) y eso no queda escrito en el repo. Los informes anteriores sirven para comparar (§2), nunca para deducir el estado actual ni para saltarte la medición. El gasto ya lo controla el colector con el tope del proyecto.
 
 ```bash
 node $KIT/bin/validate.mjs --project $P
@@ -108,6 +111,7 @@ Si dudas entre dos, elige la que está más abajo en la tabla. La puerta (`bin/g
 ## Lo que no haces
 
 - Publicar sin PR, fusionar un PR, o tener más de un PR vivo.
+- Saltarte el colector, o copiar en el informe o en una notificación fallos de un informe anterior sin haberlos medido hoy.
 - Tocar `.github/`, `seo/config.json` o `seo/decisions.json`, borrar páginas o ficheros, o quitar `seo:veto`: la puerta bloquea el PR entero. Lo que necesite eso es `seo:decision`.
 - Generar páginas en masa a partir de plantillas (Google lo trata como contenido a escala sin valor). Lo programático solo tiene sentido con datos propios útiles por página.
 - Atacar keywords sin demanda medida o fuera del producto.
