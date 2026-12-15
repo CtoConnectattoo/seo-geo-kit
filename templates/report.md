@@ -1,6 +1,7 @@
 # SEO y GEO · <proyecto> · AAAA-MM-DD
 
 ## 1. Resumen
+**Medición:** `status` de summary.json (ok / parcial / sin-datos) y, si no es ok, qué falta.
 <!-- 3 líneas: qué ha pasado, qué se propone, qué necesita a una persona. -->
 
 ## 2. Indexación y salud técnica
@@ -39,4 +40,4 @@
 <!-- De summary.json: gastado este mes / tope del proyecto. -->
 
 ## 7. Necesita a una persona
-<!-- Accesos, datos que comprobar, decisiones de negocio. Si nada, «Nada esta semana». -->
+<!-- Accesos y datos que comprobar en texto; cada decisión de negocio, como bloque ```seo-decision (playbook §5). Si nada, «Nada esta semana». -->

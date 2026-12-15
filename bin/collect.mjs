@@ -7,6 +7,9 @@
 //                        acceso restringido a la propiedad de config.gsc.property
 //   APIFY_TOKEN          token de Apify (SERPs, respuestas de IA y volúmenes)
 //
+// summary.json lleva status (ok | parcial | sin-datos | dry-run) y problems[]
+// (fuente, tipo: credencial | error, detalle). Sin ningún dato sale con 3.
+//
 // Uso: node bin/collect.mjs --project <ruta> [--dry-run] [--volumes] [--no-gsc]
 //   --volumes  fuerza la actualización de volúmenes (por defecto, 1.ª ejecución del mes)
 //   --dry-run  no escribe nada ni llama a Apify; muestra el plan y su coste estimado
@@ -16,6 +19,7 @@ import { ENGINE_INPUT, PRICE, runActor } from '../lib/apify.mjs';
 import { loadProject, parseArgs } from '../lib/config.mjs';
 import { googleToken, gscClient, loadServiceAccount } from '../lib/gsc.mjs';
 import { sitemapUrls } from '../lib/http.mjs';
+import { EXIT_NO_DATA, runStatus } from '../lib/status.mjs';
 
 const args = parseArgs();
 const { seoDir, config, keywords, geo } = loadProject(args);
@@ -263,5 +267,11 @@ for (const [name, fn] of [
     summary.notes.push(`${name} falló; el resto de fuentes sigue.`);
   }
 }
+Object.assign(summary, runStatus(summary.sources, { dryRun }));
+if (summary.status === 'sin-datos') summary.notes.push('Sin datos de ninguna fuente: no se decide nada con esta ejecución.');
 save('summary', summary);
 console.log(JSON.stringify(summary, null, 2));
+if (summary.status === 'sin-datos') {
+  console.error(`collect: SIN DATOS · ${summary.problems.map((p) => `${p.source} (${p.kind})`).join(', ')}`);
+  process.exitCode = EXIT_NO_DATA;
+}
