@@ -12,10 +12,11 @@ Node ≥ 20, sin dependencias.
 | `bin/audit.mjs` | Auditoría agnóstica de stack. `--source live` rastrea el sitio publicado (robots.txt, sitemaps y enlaces internos); `--source build` lee el HTML compilado. Comprueba lang, un H1, title y description, canonical, og:image, JSON-LD, marcadores pendientes, promesas prohibidas, sitemap/noindex, redirecciones, enlaces rotos, páginas huérfanas, cobertura de keywords y canibalización. Sale con 1 si hay errores. |
 | `bin/validate.mjs` | Valida `config.json` (contra `schema/config.schema.json`), `keywords.json`, `geo-queries.json` y `decisions.json`. |
 | `bin/portfolio.mjs` | Vigilancia de la cartera (`portfolio.json`): ¿trabajó y midió la rutina de esta semana?, PR del agente abiertos y viejos, gasto de Apify (del proyecto y de la cuenta) y decisiones pendientes de los informes. Saca el texto del correo semanal (vacío si no hay nada) o `--json`. |
-| `portfolio.json` | Proyectos dados de alta: repo, línea de la KB, día y hora de su rutina y tope de Apify. |
+| `bin/gate.mjs` | **Puerta**: decide si un PR del agente se fusiona solo. La ejecuta el Action de cada web (`templates/workflows/seo-gate.yml`): compila la base y el PR, audita los dos y comprueba rutas protegidas, límites del diff, promesas e importes, páginas nuevas, borradas y con texto cambiado, medición de la semana, indexación de lo publicado, vista previa de Vercel y ventana de veto. Deja un comentario fijo en el PR y el estado `seo-gate`. En modo `sombra` solo comenta; en `activo` fusiona y, tras desplegar, revierte si la web en vivo empeora. `--dry` imprime sin tocar nada. |
+| `portfolio.json` | Proyectos dados de alta: repo, línea de la KB, día y hora de su rutina, tope de Apify y ajustes de la puerta (`gate`: autores, horas de veto, importes prohibidos). |
 | `schema/config.schema.json` | Esquema de `seo/config.json`, con la descripción de cada campo. |
 | `playbook/AGENT.md` | Instrucciones semanales del agente: medir, analizar, decidir, ejecutar e informar. |
-| `templates/` | `config.example.json`, `keywords.json`, `geo-queries.json`, `report.md` y `routine.md` (prompts de la rutina semanal y de la de cartera, y cuerpo para crearlas). |
+| `templates/` | `config.example.json`, `keywords.json`, `geo-queries.json`, `report.md` `routine.md` (prompts de la rutina semanal y de la de cartera, y cuerpo para crearlas) y `workflows/seo-gate.yml` (Action de la puerta para cada web). |
 
 ## Uso
 
@@ -65,11 +66,21 @@ No subas el límite de la cuenta sin el propietario.
 ## Cómo se entera la persona
 
 - **El mismo día:** si la medición no es `ok`, la rutina semanal manda una notificación al móvil.
-- **Los martes:** la rutina de cartera (`bin/portfolio.mjs`) detecta lo que no se ve en un PR (rutina que no llegó a trabajar, semanas sin datos, PR viejos, gasto cerca del tope) y manda un solo correo, y solo si hay algo.
+- **Los martes:** la rutina de cartera (`bin/portfolio.mjs`) detecta lo que no se ve en un PR (rutina que no llegó a trabajar, semanas sin datos, PR viejos, gasto cerca del tope, qué dice la puerta de cada PR vivo, contenido que se publicará solo si nadie lo veta, reversiones automáticas) y manda un solo correo, y solo si hay algo.
 - **Decisiones de negocio:** el agente las deja en el informe como bloques ```seo-decision con opciones cerradas; la cartera abre un issue con casillas en el repo privado de la KB, recoge la casilla marcada y la escribe en `decisions.json` del proyecto, que manda sobre el agente.
 
 ## Reglas
 
-- El agente publica siempre por PR, con un solo PR vivo por proyecto y una etiqueta de clase (`seo:datos`, `seo:tecnico`, `seo:contenido`, `seo:decision`); nunca en la rama base y nunca fusiona. Hoy fusiona una persona; la fusión automática por clase con una puerta determinista es la fase siguiente.
+- El agente publica siempre por PR, con un solo PR vivo por proyecto y una etiqueta de clase (`seo:datos`, `seo:tecnico`, `seo:contenido`, `seo:decision`); nunca en la rama base y nunca fusiona. **Fusiona la puerta**, que es código y no el modelo:
+
+  | Clase | Se fusiona sola (modo `activo`) |
+  |---|---|
+  | `seo:datos` | Al pasar la puerta (solo `seo/**`) |
+  | `seo:tecnico` | Al pasar la puerta, sin texto visible cambiado, con medición `ok` y Vercel en verde |
+  | `seo:contenido` | 48 h después del último commit si pasa la puerta y nadie pone `seo:veto` |
+  | `seo:decision` | Nunca |
+
+  La puerta bloquea siempre: ramas que no son `seo/`, autores que no son la cuenta de las rutinas, `.github/`, `seo/config.json`, `seo/decisions.json`, `config.protectedPaths`, ficheros o páginas borrados, más de 15 ficheros o 600 líneas fuera de `seo/`, más páginas cambiadas o nuevas que `weeklyLimits`, errores de auditoría nuevos o más avisos que en la base, promesas de `forbiddenClaims` (e importes, si `gate.forbidAmounts`), y páginas nuevas si se ha indexado menos del 60 % de lo publicado en 45 días.
+- **Alta de la puerta en una web:** copia `templates/workflows/seo-gate.yml` en `.github/workflows/`, ajusta `NODE_VERSION`, empieza en `sombra` y pasa a `activo` cambiando una línea cuando la sombra haya acertado 2–3 semanas. En el repo: *Settings → Actions → Allow GitHub Actions to create and approve pull requests* (para las reversiones). Los commits que despliega Vercel deben ir con autor `CtoConnectattoo` (Vercel rechaza otros autores en algunos proyectos): la puerta fusiona con *squash* (autor del PR) y revierte con *rebase* y ese autor.
 - Nada de una marca vive en el kit: claims, promesas prohibidas, textos intocables y rutas protegidas van en el `config.json` y en las reglas del proyecto.
 - Los cambios del kit también van por PR: afectan a todas las rutinas a la vez.

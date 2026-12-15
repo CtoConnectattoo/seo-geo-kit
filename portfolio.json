@@ -1,11 +1,45 @@
 {
-  "_doc": "Cartera de proyectos del agente SEO/GEO. La lee bin/portfolio.mjs (vigilancia de los martes). Al dar de alta un proyecto, añade su fila aquí. weekday: 1 = lunes; time: hora de Madrid de su rutina semanal.",
+  "_doc": "Cartera de proyectos del agente SEO/GEO. La lee bin/portfolio.mjs (vigilancia de los martes). Al dar de alta un proyecto, añade su fila aquí. weekday: 1 = lunes; time: hora de Madrid de su rutina semanal. gate: ajustes de la puerta (bin/gate.mjs); los de cada proyecto mandan sobre los comunes. vetoHours: horas sin seo:veto antes de fusionar seo:contenido. forbidAmounts: bloquea importes en el texto añadido.",
   "apifyAccountLimitUsd": 100,
   "alertAtShare": 0.8,
   "stalePrDays": 7,
+  "gate": {
+    "authors": [
+      "CtoConnectattoo"
+    ],
+    "vetoHours": 48,
+    "forbidAmounts": false
+  },
   "projects": [
-    { "project": "kalmaa", "repo": "CtoConnectattoo/kalmaa-landing", "base": "main", "line": "kalmaa", "weekday": 1, "time": "08:00", "apifyBudgetUsd": 6 },
-    { "project": "inkup", "repo": "CtoConnectattoo/inkup-landing", "base": "main", "line": "inkup", "weekday": 1, "time": "08:30", "apifyBudgetUsd": 6 },
-    { "project": "milkah", "repo": "CtoConnectattoo/milkah-landing", "base": "main", "line": "milkah-ai", "weekday": 1, "time": "11:00", "apifyBudgetUsd": 6 }
+    {
+      "project": "kalmaa",
+      "repo": "CtoConnectattoo/kalmaa-landing",
+      "base": "main",
+      "line": "kalmaa",
+      "weekday": 1,
+      "time": "08:00",
+      "apifyBudgetUsd": 6
+    },
+    {
+      "project": "inkup",
+      "repo": "CtoConnectattoo/inkup-landing",
+      "base": "main",
+      "line": "inkup",
+      "weekday": 1,
+      "time": "08:30",
+      "apifyBudgetUsd": 6
+    },
+    {
+      "project": "milkah",
+      "repo": "CtoConnectattoo/milkah-landing",
+      "base": "main",
+      "line": "milkah-ai",
+      "weekday": 1,
+      "time": "11:00",
+      "apifyBudgetUsd": 6,
+      "gate": {
+        "forbidAmounts": true
+      }
+    }
   ]
 }

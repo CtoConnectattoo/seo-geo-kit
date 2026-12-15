@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { KIT_ROOT } from '../lib/config.mjs';
-import { digest, evaluate, lastRunDate, parseDecisions } from '../lib/portfolio.mjs';
+import { daysBetween, digest, evaluate, gateSummary, lastRunDate, parseDecisions } from '../lib/portfolio.mjs';
 
 const argv = process.argv.slice(2);
 const opt = (name) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : undefined);
@@ -51,6 +51,15 @@ for (const p of portfolio.projects) {
   const openSeoPrs = prs
     .filter((x) => x.state === 'open' && x.head?.ref?.startsWith(prefix))
     .map((x) => ({ number: x.number, title: x.title, createdAt: x.created_at, headRef: x.head.ref }));
+  // Lo que dice la puerta (comentario fijo de bin/gate.mjs) en cada PR vivo.
+  for (const pr of openSeoPrs) {
+    const c = (gh(`repos/${p.repo}/issues/${pr.number}/comments?per_page=100`) ?? []).find((x) => x.body?.includes('<!-- seo-gate '));
+    if (c) pr.gate = gateSummary(c.body);
+  }
+  // Reversiones automáticas de la última semana.
+  const reverts = prs
+    .filter((x) => x.head?.ref?.startsWith('seo-revert/') && daysBetween(x.created_at.slice(0, 10), today) <= 7)
+    .map((x) => ({ number: x.number, title: x.title }));
   // La semana cuenta como trabajada si hay un PR de esa fecha o, si se actualizó el PR vivo, sus datos.
   const weekPr = prs.find((x) => x.head?.ref === `${prefix}${runDate}`);
   const refs = [weekPr?.head?.ref, ...openSeoPrs.map((x) => x.headRef), p.base].filter(Boolean);
@@ -74,6 +83,7 @@ for (const p of portfolio.projects) {
     today,
     run: { found: Boolean(weekPr || summary || report), pr: weekPr?.number, summary },
     openSeoPrs,
+    reverts,
     monthSpendUsd,
     resolvedIds: (resolved.decisions ?? []).map((d) => d.id),
     report: parseDecisions(report ?? ''),
