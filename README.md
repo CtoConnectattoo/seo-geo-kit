@@ -16,7 +16,7 @@ Node ≥ 20, sin dependencias.
 | `portfolio.json` | Proyectos dados de alta: repo, línea de la KB, día y hora de su rutina, tope de Apify y ajustes de la puerta (`gate`: autores, horas de veto, importes prohibidos). |
 | `schema/config.schema.json` | Esquema de `seo/config.json`, con la descripción de cada campo. |
 | `playbook/AGENT.md` | Instrucciones semanales del agente: medir, analizar, decidir, ejecutar e informar. |
-| `templates/` | `config.example.json`, `keywords.json`, `geo-queries.json`, `report.md` `routine.md` (prompts de la rutina semanal y de la de cartera, y cuerpo para crearlas) y `workflows/seo-gate.yml` (Action de la puerta para cada web). |
+| `templates/` | `config.example.json`, `keywords.json`, `geo-queries.json`, `icp.md` (voz del cliente para SEO y GEO), `report.md`, `routine.md` (prompts de la rutina semanal y de la de cartera, y cuerpo para crearlas) y `workflows/seo-gate.yml` (Action de la puerta para cada web). |
 
 ## Uso
 
@@ -38,6 +38,7 @@ seo/
   config.json        dominio, propiedad GSC, mercados, tope de Apify, build, reglas de marca, receta de página…
   keywords.json      universo de keywords con volumen, URL asignada y papel
   geo-queries.json   8-10 preguntas GEO
+  icp.md             voz del cliente: vocabulario por país, demanda real y criterio de encaje (va en rules.files)
   decisions.json     decisiones de negocio ya tomadas por una persona (las escribe la rutina de cartera)
   history/           datos brutos semanales (los escribe el colector)
   reports/           informes semanales (los escribe el agente)
