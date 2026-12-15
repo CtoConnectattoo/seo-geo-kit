@@ -8,9 +8,13 @@
 //   APIFY_TOKEN          token de Apify (SERPs, respuestas de IA y volúmenes)
 //
 // summary.json lleva status (ok | parcial | sin-datos | dry-run) y problems[]
-// (fuente, tipo: credencial | error, detalle). Sin ningún dato sale con 3.
+// (fuente, tipo, detalle). Se escribe al empezar y tras cada paso, y también si
+// el proceso recibe SIGTERM/SIGINT: nunca queda una ejecución sin summary.json.
+// Search Console y Apify corren a la vez; en Apify, SERPs, cada motor GEO y cada
+// mercado de volúmenes son ejecuciones separadas y paralelas. Todo tiene una hora
+// límite (--max-minutes, 25 por defecto: la rutina corta a los 30). Sin datos, sale con 3.
 //
-// Uso: node bin/collect.mjs --project <ruta> [--dry-run] [--volumes] [--no-gsc]
+// Uso: node bin/collect.mjs --project <ruta> [--dry-run] [--volumes] [--no-gsc] [--max-minutes=25]
 //   --volumes  fuerza la actualización de volúmenes (por defecto, 1.ª ejecución del mes)
 //   --dry-run  no escribe nada ni llama a Apify; muestra el plan y su coste estimado
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,12 +28,42 @@ import { EXIT_NO_DATA, runStatus } from '../lib/status.mjs';
 const args = parseArgs();
 const { seoDir, config, keywords, geo } = loadProject(args);
 const dryRun = args.flags.has('dry-run');
+const startedAt = Date.now();
+const maxMinutes = Number(args.values['max-minutes']) || 25;
+const deadline = startedAt + maxMinutes * 60_000;
 const today = new Date().toISOString().slice(0, 10);
 const histDir = join(seoDir, 'history');
 const outDir = join(histDir, today);
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const save = (name, data) => (dryRun ? null : writeFileSync(join(outDir, `${name}.json`), JSON.stringify(data, null, 2) + '\n'));
-const summary = { project: config.project, date: today, dryRun, sources: {}, estimatedCostUsd: 0, notes: [] };
+const summary = {
+  project: config.project,
+  date: today,
+  dryRun,
+  startedAt: new Date(startedAt).toISOString(),
+  maxMinutes,
+  sources: { gsc: 'interrumpido: en curso', apify: 'interrumpido: en curso' },
+  steps: {}, // estado de cada paso: gsc.*, serp, geo.<motor>, volumes.<mercado>
+  apifyRuns: [], // cada ejecución de Apify: paso, id, estado, gasto real, segundos
+  estimatedCostUsd: 0,
+  costUsd: 0, // gasto real según Apify (usageTotalUsd)
+  notes: [],
+};
+
+// Escribe summary.json con el estado del momento. Se llama al empezar, tras cada paso y al final.
+function flush({ final = false } = {}) {
+  Object.assign(summary, runStatus(summary.sources, { dryRun }));
+  summary.costUsd = +summary.apifyRuns.reduce((s, r) => s + (r.usd || 0), 0).toFixed(3);
+  summary.estimatedCostUsd = +summary.estimatedCostUsd.toFixed(3);
+  summary.finished = final;
+  summary.seconds = Math.round((Date.now() - startedAt) / 1000);
+  save('summary', summary);
+}
+const step = (name, state) => {
+  summary.steps[name] = state;
+  flush();
+};
+const errText = (e) => String(e?.message ?? e).slice(0, 300);
 
 const mentionRe = new RegExp(config.brand.mentionPatterns.join('|'), 'i');
 const mentionsBrand = (v) => mentionRe.test(JSON.stringify(v ?? ''));
@@ -47,7 +81,9 @@ const monthDirs = () =>
 const spentThisMonth = () =>
   monthDirs()
     .filter((d) => existsSync(join(histDir, d, 'summary.json')))
-    .reduce((sum, d) => sum + (readJson(join(histDir, d, 'summary.json')).estimatedCostUsd || 0), 0);
+    .map((d) => readJson(join(histDir, d, 'summary.json')))
+    // Gasto real si existe (desde dic 2026); si no, el estimado.
+    .reduce((sum, s) => sum + (s.costUsd || s.estimatedCostUsd || 0), 0);
 const volumesDoneThisMonth = () => monthDirs().some((d) => existsSync(join(histDir, d, 'volumes.json')));
 
 // ---------- Search Console ----------
@@ -65,43 +101,65 @@ async function collectGsc() {
     summary.sources.gsc = 'omitido: falta GSC_SERVICE_ACCOUNT';
     return;
   }
-  const gsc = gscClient(await googleToken(sa));
+  step('gsc.credencial', 'ok (JSON legible)');
+  const token = await googleToken(sa).catch((e) => {
+    throw new Error(`token de Google rechazado (credencial caducada o revocada): ${errText(e)}`);
+  });
+  step('gsc.token', 'ok');
+  const gsc = gscClient(token);
   const property = config.gsc.property;
   // Search Console publica con 2-3 días de retraso: ventana de 28 días terminada hace 3.
   const range = { startDate: isoDaysAgo(30), endDate: isoDaysAgo(3) };
-  const query = (dimensions, rowLimit = 1000) => gsc.query(property, { ...range, dimensions, rowLimit, dataState: 'final' });
-  const [byQueryPage, byPage, byCountry, byDevice] = await Promise.all([
-    query(['query', 'page']),
-    query(['page']),
-    query(['country'], 50),
-    query(['device'], 10),
-  ]);
-  save('gsc', { property, ...range, byQueryPage, byPage, byCountry, byDevice });
+  const query = (dimensions) => gsc.queryAll(property, { ...range, dimensions, dataState: 'final' });
+  let byQueryPage, byPage, byCountry, byDevice, byDate;
+  try {
+    [byQueryPage, byPage, byCountry, byDevice, byDate] = await Promise.all([
+      query(['query', 'page']),
+      query(['page']),
+      query(['country']),
+      query(['device']),
+      query(['date']),
+    ]);
+  } catch (e) {
+    // Con 403/404, la propiedad no es visible para la cuenta: se anota qué propiedades ve (sin secretos).
+    const seen = await gsc.sites().then((r) => (r.siteEntry ?? []).map((x) => `${x.siteUrl} (${x.permissionLevel})`)).catch(() => null);
+    if (seen) summary.gscVisibleProperties = seen;
+    throw new Error(`consulta a ${property}: ${errText(e)}${seen ? ` · la cuenta ve: ${seen.join(', ') || 'ninguna propiedad'}` : ''}`);
+  }
+  const totals = byDate.reduce((t, r) => ({ clicks: t.clicks + r.clicks, impressions: t.impressions + r.impressions }), { clicks: 0, impressions: 0 });
+  save('gsc', { property, ...range, totals, byQueryPage, byPage, byCountry, byDevice, byDate });
+  summary.gsc = { ...range, ...totals, rows: { queryPage: byQueryPage.length, page: byPage.length, country: byCountry.length } };
+  step('gsc.rendimiento', `ok: ${byQueryPage.length} filas consulta/página, ${totals.clicks} clics, ${totals.impressions} impresiones`);
 
-  const sm = await gsc.sitemaps(property).catch((e) => ({ error: String(e.message).slice(0, 200) }));
+  const sm = await gsc.sitemaps(property).catch((e) => ({ error: errText(e) }));
   save('gsc-sitemaps', sm);
 
-  // Estado de indexación de las URLs del sitemap (URL Inspection API, gratis, cuota 2000/día).
-  const inspection = [];
-  for (const url of urls.slice(0, config.gsc.inspectMax)) {
-    try {
-      const r = await gsc.inspect(property, url, config.language);
-      const s = r.inspectionResult?.indexStatusResult ?? {};
-      inspection.push({
-        url,
-        verdict: s.verdict,
-        coverageState: s.coverageState,
-        lastCrawlTime: s.lastCrawlTime,
-        googleCanonical: s.googleCanonical,
-        userCanonical: s.userCanonical,
-      });
-    } catch (e) {
-      inspection.push({ url, error: String(e.message).slice(0, 200) });
+  // Estado de indexación de las URLs del sitemap (URL Inspection API, gratis, cuota 2000/día), 5 a la vez.
+  const list = urls.slice(0, config.gsc.inspectMax);
+  const inspection = new Array(list.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length && Date.now() < deadline) {
+      const i = next++;
+      const url = list[i];
+      try {
+        const r = await gsc.inspect(property, url, config.language);
+        const s = r.inspectionResult?.indexStatusResult ?? {};
+        inspection[i] = { url, verdict: s.verdict, coverageState: s.coverageState, indexingState: s.indexingState, robotsTxtState: s.robotsTxtState, pageFetchState: s.pageFetchState, lastCrawlTime: s.lastCrawlTime, googleCanonical: s.googleCanonical, userCanonical: s.userCanonical };
+      } catch (e) {
+        inspection[i] = { url, error: errText(e).slice(0, 200) };
+      }
     }
-  }
-  save('inspection', inspection);
+  };
+  await Promise.all(Array.from({ length: 5 }, worker));
+  const done = inspection.filter(Boolean);
+  save('inspection', done);
+  const indexed = done.filter((r) => r.verdict === 'PASS').length;
+  summary.indexation = { inspected: done.length, indexed, errors: done.filter((r) => r.error).length };
   if (urls.length > config.gsc.inspectMax) summary.notes.push(`Inspeccionadas ${config.gsc.inspectMax} de ${urls.length} URLs (gsc.inspectMax).`);
-  summary.sources.gsc = `${byQueryPage.length} filas consulta/página, ${inspection.length} URLs inspeccionadas`;
+  if (done.length < list.length) summary.notes.push(`Inspección cortada por la hora límite: ${done.length} de ${list.length} URLs.`);
+  step('gsc.inspeccion', `ok: ${done.length} URLs, ${indexed} indexadas`);
+  summary.sources.gsc = `${byQueryPage.length} filas consulta/página, ${totals.clicks} clics, ${done.length} URLs inspeccionadas (${indexed} indexadas)`;
 }
 
 // ---------- Apify ----------
@@ -112,7 +170,8 @@ function plan() {
   const engines = config.apify.geoEngines;
   const serpCost = serpQueries.length * (PRICE.serpPage + PRICE.aiOverview);
   const geoQueries = geo.queries ?? [];
-  const geoCost = geoQueries.length * (PRICE.serpPage + engines.reduce((s, e) => s + PRICE[e], 0));
+  // Cada motor va en su propia ejecución: cada una paga también su página de resultados.
+  const geoCost = geoQueries.length * engines.reduce((s, e) => s + PRICE.serpPage + PRICE[e], 0);
   const doVolumes = args.flags.has('volumes') || !volumesDoneThisMonth();
   const volumeList = keywords.filter((k) => k.role !== 'discard').map((k) => k.kw);
   const seeds = keywords.filter((k) => k.role === 'primary').map((k) => k.kw).slice(0, 20);
@@ -122,6 +181,32 @@ function plan() {
       ? config.volumeMarkets.length * (PRICE.kwRequest + volumeList.length * PRICE.kwRow) + (ideasMax ? PRICE.kwRequest + ideasMax * PRICE.kwRow : 0)
       : 0;
   return { serpQueries, geoQueries, engines, serpCost, geoCost, doVolumes: doVolumes && volumeList.length > 0, volumeList, seeds, ideasMax, volCost };
+}
+
+// Una ejecución de Apify con su hora límite; deja constancia de su id, estado y gasto real.
+async function apifyStep(name, actor, input, maxUsd) {
+  const rec = { step: name, actor, id: null, status: 'LANZANDO', usd: 0, seconds: 0 };
+  summary.apifyRuns.push(rec);
+  step(name, 'en curso');
+  const t0 = Date.now();
+  try {
+    const items = await runActor(actor, input, maxUsd, process.env.APIFY_TOKEN, {
+      deadline,
+      runTimeoutSecs: Math.max(120, Math.floor((deadline - Date.now()) / 1000)),
+      onRun: (r) => {
+        Object.assign(rec, { id: r.id ?? rec.id, status: r.status ?? rec.status, usd: +(r.usageTotalUsd ?? rec.usd) });
+        rec.seconds = Math.round((Date.now() - t0) / 1000);
+      },
+    });
+    rec.items = items.length;
+    step(name, `ok: ${items.length} resultados en ${rec.seconds} s`);
+    return items;
+  } catch (e) {
+    rec.error = errText(e);
+    rec.seconds = Math.round((Date.now() - t0) / 1000);
+    step(name, `error: ${rec.error}`);
+    return null;
+  }
 }
 
 async function collectApify() {
@@ -149,129 +234,152 @@ async function collectApify() {
     return;
   }
 
+  const tasks = [];
+  const parts = {}; // qué salió bien y qué no, para el texto de la fuente
+
   // 1) SERPs de las keywords atacadas y del backlog, con AI Overview.
-  let serpRows = [];
   if (p.serpQueries.length) {
-    const serp = await runActor(
-      'apify/google-search-scraper',
-      {
-        queries: p.serpQueries.join('\n'),
-        maxPagesPerQuery: 1,
-        countryCode: config.serp.country,
-        languageCode: config.serp.language,
-        ...ENGINE_INPUT.aiOverview,
-        saveHtmlToKeyValueStore: false,
-      },
-      +(p.serpCost * 1.5 + 0.01).toFixed(2),
+    tasks.push(
+      apifyStep(
+        'serp',
+        'apify/google-search-scraper',
+        { queries: p.serpQueries.join('\n'), maxPagesPerQuery: 1, countryCode: config.serp.country, languageCode: config.serp.language, ...ENGINE_INPUT.aiOverview, saveHtmlToKeyValueStore: false },
+        +(p.serpCost * 1.5 + 0.01).toFixed(2),
+      ).then((items) => {
+        if (!items) return (parts.serp = 'error');
+        const rows = items.map((it) => {
+          const organic = (it.organicResults ?? []).map((r) => ({ position: r.position, title: r.title, url: r.url, description: r.description }));
+          const own = organic.find((r) => isOwnUrl(r.url));
+          return {
+            query: it.searchQuery?.term,
+            resultsTotal: it.resultsTotal ?? null,
+            ownPosition: own?.position ?? null,
+            ownUrl: own?.url ?? null,
+            aiOverviewMentionsBrand: mentionsBrand(it.aiOverview),
+            organic,
+            paid: (it.paidResults ?? []).map((r) => ({ title: r.title, url: r.url })),
+            aiOverview: it.aiOverview ?? null,
+            peopleAlsoAsk: (it.peopleAlsoAsk ?? []).map((q) => q.question ?? q.title),
+            relatedQueries: (it.relatedQueries ?? []).map((q) => q.title ?? q.query),
+          };
+        });
+        save('serp', rows);
+        summary.estimatedCostUsd += p.serpCost;
+        summary.brand = { ...summary.brand, serpRanked: rows.filter((r) => r.ownPosition).map((r) => ({ query: r.query, position: r.ownPosition, url: r.ownUrl })), aiOverviewMentions: rows.filter((r) => r.aiOverviewMentionsBrand).map((r) => r.query) };
+        parts.serp = `${rows.length} SERPs`;
+      }),
     );
-    serpRows = serp.map((it) => {
-      const organic = (it.organicResults ?? []).map((r) => ({ position: r.position, title: r.title, url: r.url }));
-      const own = organic.find((r) => isOwnUrl(r.url));
-      return {
-        query: it.searchQuery?.term,
-        ownPosition: own?.position ?? null,
-        ownUrl: own?.url ?? null,
-        aiOverviewMentionsBrand: mentionsBrand(it.aiOverview),
-        organic,
-        aiOverview: it.aiOverview ?? null,
-        peopleAlsoAsk: (it.peopleAlsoAsk ?? []).map((q) => q.question ?? q.title),
-        relatedQueries: (it.relatedQueries ?? []).map((q) => q.title ?? q.query),
-      };
-    });
-    save('serp', serpRows);
-    summary.estimatedCostUsd += p.serpCost;
   }
 
-  // 2) GEO: la misma pregunta en los motores configurados.
-  let geoRows = [];
-  if (p.geoQueries.length) {
-    const geoItems = await runActor(
-      'apify/google-search-scraper',
-      {
-        queries: p.geoQueries.join('\n'),
-        maxPagesPerQuery: 1,
-        countryCode: geo.country ?? config.serp.country,
-        languageCode: config.serp.language,
-        ...Object.assign({}, ...p.engines.map((e) => ENGINE_INPUT[e])),
-        saveHtmlToKeyValueStore: false,
-      },
-      +(p.geoCost * 1.5 + 0.01).toFixed(2),
+  // 2) GEO: cada motor en su propia ejecución, en paralelo; geo.json se rehace al terminar cada uno.
+  const geoByQuery = new Map();
+  const saveGeo = () => {
+    const rows = [...geoByQuery.values()];
+    save('geo', rows);
+    summary.brand = { ...summary.brand, geoMentions: rows.flatMap((r) => Object.entries(r.engines).filter(([, v]) => v.mentionsBrand).map(([engine]) => `${engine}: ${r.query}`)) };
+  };
+  for (const engine of p.geoQueries.length ? p.engines : []) {
+    tasks.push(
+      apifyStep(
+        `geo.${engine}`,
+        'apify/google-search-scraper',
+        { queries: p.geoQueries.join('\n'), maxPagesPerQuery: 1, countryCode: geo.country ?? config.serp.country, languageCode: config.serp.language, ...ENGINE_INPUT[engine], saveHtmlToKeyValueStore: false },
+        +(p.geoQueries.length * (PRICE.serpPage + PRICE[engine]) * 1.5 + 0.01).toFixed(2),
+      ).then((items) => {
+        if (!items) return (parts[`geo.${engine}`] = 'error');
+        for (const it of items) {
+          const q = it.searchQuery?.term;
+          const row = geoByQuery.get(q) ?? { query: q, organicOwnPosition: null, engines: {} };
+          row.organicOwnPosition ??= (it.organicResults ?? []).find((r) => isOwnUrl(r.url))?.position ?? null;
+          for (const [k, v] of Object.entries(strip(it))) if (/aiOverview|aiMode|chatGpt|perplexity/i.test(k)) row.engines[k] = { mentionsBrand: mentionsBrand(v), answer: v };
+          geoByQuery.set(q, row);
+        }
+        saveGeo();
+        summary.estimatedCostUsd += p.geoQueries.length * (PRICE.serpPage + PRICE[engine]);
+        parts[`geo.${engine}`] = `${items.length}`;
+      }),
     );
-    geoRows = geoItems.map((it) => {
-      const engines = Object.fromEntries(
-        Object.entries(strip(it))
-          .filter(([k]) => /aiOverview|aiMode|chatGpt|perplexity/i.test(k))
-          .map(([k, v]) => [k, { mentionsBrand: mentionsBrand(v), answer: v }]),
-      );
-      return {
-        query: it.searchQuery?.term,
-        organicOwnPosition: (it.organicResults ?? []).find((r) => isOwnUrl(r.url))?.position ?? null,
-        engines,
-      };
-    });
-    save('geo', geoRows);
-    summary.estimatedCostUsd += p.geoCost;
   }
 
-  // 3) Volúmenes (mensual): métricas por mercado + ideas nuevas.
+  // 3) Volúmenes (mensual): cada mercado y las ideas, en paralelo.
+  const volumes = {};
   if (p.doVolumes) {
-    const volumes = {};
-    for (const m of config.volumeMarkets) {
-      volumes[m.key] = await runActor(
-        'wrenfield-data/keyword-search-volume',
-        { keywords: p.volumeList, mode: 'search_volume', location: m.location, language: m.language, includeMonthlySearches: true },
-        +(PRICE.kwRequest + p.volumeList.length * PRICE.kwRow + 0.1).toFixed(2),
-      );
-    }
+    const jobs = config.volumeMarkets.map((m) => [
+      m.key,
+      { keywords: p.volumeList, mode: 'search_volume', location: m.location, language: m.language, includeMonthlySearches: true },
+      +(PRICE.kwRequest + p.volumeList.length * PRICE.kwRow + 0.1).toFixed(2),
+    ]);
     if (p.ideasMax) {
       const im = config.volumeMarkets[0];
-      volumes[`ideas_${im.key}`] = await runActor(
-        'wrenfield-data/keyword-search-volume',
-        {
-          keywords: p.seeds,
-          mode: 'keyword_ideas',
-          location: config.ideas.location ?? im.location,
-          language: config.ideas.language ?? im.language,
-          maxIdeas: p.ideasMax,
-          minSearchVolume: config.ideas.minSearchVolume,
-          includeMonthlySearches: false,
-        },
+      jobs.push([
+        `ideas_${im.key}`,
+        { keywords: p.seeds, mode: 'keyword_ideas', location: config.ideas.location ?? im.location, language: config.ideas.language ?? im.language, maxIdeas: p.ideasMax, minSearchVolume: config.ideas.minSearchVolume, includeMonthlySearches: false },
         +(PRICE.kwRequest + p.ideasMax * PRICE.kwRow + 0.1).toFixed(2),
+      ]);
+    }
+    for (const [key, input, cap] of jobs) {
+      tasks.push(
+        apifyStep(`volumes.${key}`, 'wrenfield-data/keyword-search-volume', input, cap).then((items) => {
+          if (!items) return (parts[`volumes.${key}`] = 'error');
+          volumes[key] = items;
+          parts[`volumes.${key}`] = `${items.length}`;
+        }),
       );
     }
-    save('volumes', volumes);
-    summary.estimatedCostUsd += p.volCost;
   }
-  summary.estimatedCostUsd = +summary.estimatedCostUsd.toFixed(3);
-  summary.sources.apify = `${serpRows.length} SERPs, ${geoRows.length} preguntas GEO, volúmenes=${p.doVolumes}`;
-  summary.brand = {
-    serpRanked: serpRows.filter((r) => r.ownPosition).map((r) => ({ query: r.query, position: r.ownPosition, url: r.ownUrl })),
-    aiOverviewMentions: serpRows.filter((r) => r.aiOverviewMentionsBrand).map((r) => r.query),
-    geoMentions: geoRows.flatMap((r) =>
-      Object.entries(r.engines)
-        .filter(([, v]) => v.mentionsBrand)
-        .map(([engine]) => `${engine}: ${r.query}`),
-    ),
-  };
+
+  await Promise.all(tasks);
+  // volumes.json solo con todos los mercados: si falta alguno, la próxima ejecución del mes lo repite.
+  if (p.doVolumes && Object.keys(volumes).length) {
+    const complete = Object.keys(volumes).length === config.volumeMarkets.length + (p.ideasMax ? 1 : 0);
+    save(complete ? 'volumes' : 'volumes-parcial', volumes);
+    if (!complete) summary.notes.push('Volúmenes incompletos (volumes-parcial.json): se repetirán en la próxima ejecución del mes.');
+    else summary.estimatedCostUsd += p.volCost;
+  }
+  const failed = Object.entries(parts).filter(([, v]) => v === 'error').map(([k]) => k);
+  const okParts = Object.entries(parts).filter(([, v]) => v !== 'error');
+  const desc = `${parts.serp ?? '0 SERPs'}; GEO ${p.engines.filter((e) => parts[`geo.${e}`] && parts[`geo.${e}`] !== 'error').join('+') || 'ninguno'} (${p.geoQueries.length} preguntas); volúmenes=${p.doVolumes ? Object.keys(volumes).join('+') || 'ninguno' : 'no toca'}`;
+  if (!failed.length) summary.sources.apify = desc;
+  else if (okParts.length) summary.sources.apify = `parcial: ${desc} · fallaron ${failed.join(', ')}`;
+  else {
+    const reasons = [...new Set(summary.apifyRuns.filter((r) => r.error).map((r) => r.error.replace(/\s+/g, ' ').slice(0, 160)))];
+    summary.sources.apify = `error: fallaron ${failed.join(', ')} · ${reasons.slice(0, 2).join(' | ')}`;
+  }
 }
 
+// ---------- Ejecución ----------
 if (!dryRun) mkdirSync(outDir, { recursive: true });
-for (const [name, fn] of [
-  ['gsc', collectGsc],
-  ['apify', collectApify],
-]) {
-  try {
-    await fn();
-  } catch (e) {
-    summary.sources[name] = `error: ${String(e.message).slice(0, 300)}`;
-    summary.notes.push(`${name} falló; el resto de fuentes sigue.`);
-  }
+flush();
+// Si la rutina mata el proceso, queda escrito qué se midió y qué no.
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(sig, () => {
+    for (const k of Object.keys(summary.sources)) if (summary.sources[k].startsWith('interrumpido')) summary.sources[k] = `interrumpido: ${sig} a los ${Math.round((Date.now() - startedAt) / 1000)} s`;
+    summary.notes.push(`Proceso detenido por ${sig} antes de terminar.`);
+    flush({ final: true });
+    process.exit(EXIT_NO_DATA);
+  });
 }
-Object.assign(summary, runStatus(summary.sources, { dryRun }));
-if (summary.status === 'sin-datos') summary.notes.push('Sin datos de ninguna fuente: no se decide nada con esta ejecución.');
-save('summary', summary);
+await Promise.all(
+  [
+    ['gsc', collectGsc],
+    ['apify', collectApify],
+  ].map(async ([name, fn]) => {
+    try {
+      await fn();
+    } catch (e) {
+      summary.sources[name] = `error: ${errText(e)}`;
+      summary.notes.push(`${name} falló; el resto de fuentes sigue.`);
+    }
+    flush();
+  }),
+);
+flush({ final: true });
+if (summary.status === 'sin-datos') {
+  summary.notes.push('Sin datos de ninguna fuente: no se decide nada con esta ejecución.');
+  flush({ final: true });
+}
 console.log(JSON.stringify(summary, null, 2));
 if (summary.status === 'sin-datos') {
-  console.error(`collect: SIN DATOS · ${summary.problems.map((p) => `${p.source} (${p.kind})`).join(', ')}`);
+  console.error(`collect: SIN DATOS · ${summary.problems.map((p) => `${p.source} (${p.kind}: ${p.detail})`).join(', ')}`);
   process.exitCode = EXIT_NO_DATA;
 }

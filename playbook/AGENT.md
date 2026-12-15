@@ -20,12 +20,15 @@ En la rutina tienes dos repos clonados: el **kit** (`seo-geo-kit`, este playbook
 
 ```bash
 node $KIT/bin/validate.mjs --project $P
-node $KIT/bin/collect.mjs  --project $P      # Search Console + SERPs + GEO (+ volúmenes, 1.ª ejecución del mes)
+# Colector: hasta 25 min. Lánzalo EN SEGUNDO PLANO (run_in_background) y sigue con la auditoría mientras tanto:
+node $KIT/bin/collect.mjs  --project $P > /tmp/collect.log 2>&1   # Search Console + SERPs + GEO (+ volúmenes, 1.ª ejecución del mes)
 # Si config.build.command no está vacío, compila y audita el build; si no, audita el sitio en vivo:
 (cd $P && npm ci && <config.build.command>) && node $KIT/bin/audit.mjs --project $P --source build
 node $KIT/bin/audit.mjs --project $P --source live
 ```
 
+- **Espera al colector antes de analizar.** `seo/history/<hoy>/summary.json` existe desde el primer segundo y se reescribe tras cada paso; el colector ha terminado cuando trae `"finished": true`. Compruébalo cada 1-2 min (no lo mates ni lo relances: Apify cobra cada lanzamiento). Termina solo a los 25 min como mucho; si a los 27 min no ha terminado, trabaja con lo que haya y dilo.
+- En el informe, la sección de medición sale de `summary.json`: `sources` (qué trajo cada fuente), `steps` (cada paso: Search Console, SERPs, cada motor GEO, cada mercado de volúmenes), `apifyRuns` (id, estado, segundos y gasto **real** de cada ejecución) y `costUsd` (gasto real; `estimatedCostUsd` es solo la previsión). Si Search Console falla, copia el motivo de `sources.gsc` y, si existe, `gscVisibleProperties` (qué propiedades ve la cuenta). Nunca escribas «no se pudo saber por qué»: el motivo está en esos campos.
 - El colector deja en `summary.json` un `status` (`ok`, `parcial`, `sin-datos`) y `problems[]` (fuente, tipo y detalle, sin secretos). **Con `sin-datos` sale con código 3**: no analizas ni decides nada esa semana; solo informas del fallo (§5) y no tocas la web.
 - Con `parcial` sigue con lo que haya y di en el informe qué falta y por qué.
 - Si `status` no es `ok`, y tienes la herramienta `PushNotification`, envía **una** notificación corta: proyecto, fuente que falla y tipo (credencial, error de Apify…). Nunca incluyas el valor de una credencial.
