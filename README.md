@@ -58,7 +58,7 @@ La cuenta (plan Starter, de pago) tiene un límite de **100 $/mes** para todos l
 | Proyecto | Tope ($/mes) | Gasto típico |
 |---|---|---|
 | Kalmaa | 6 (en el kit desde el 15 dic 2026, kalmaa-landing#14) | ~1,7 $ la semana con volúmenes, ~0,3 $ el resto |
-| Inkup | 6 | — |
+| Inkup | 11 (desde el 16 dic 2026; antes 6, la medición salía parcial por el tope) | — |
 | Milkah AI | 6 | ~1,6 $ la semana con volúmenes, ~0,4 $ el resto (alta 2026-11-17) |
 | Reserva | 7 | — |
 
